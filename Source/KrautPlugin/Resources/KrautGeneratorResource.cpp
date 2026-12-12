@@ -6,6 +6,7 @@
 #include <Core/ResourceManager/ResourceTypeLoader.h>
 #include <Foundation/Containers/StaticRingBuffer.h>
 #include <Foundation/Math/BoundingSphere.h>
+#include <Foundation/Profiling/Profiling.h>
 #include <Foundation/Time/Stopwatch.h>
 #include <Foundation/Utilities/AssetFileHeader.h>
 #include <KrautGenerator/Description/Physics.h>

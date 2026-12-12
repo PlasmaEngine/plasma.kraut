@@ -18,10 +18,10 @@ class plAbstractObjectNode;
 using plKrautTreeResourceHandle = plTypedResourceHandle<class plKrautTreeResource>;
 using plKrautGeneratorResourceHandle = plTypedResourceHandle<class plKrautGeneratorResource>;
 
-class PL_KRAUTPLUGIN_DLL plKrautTreeComponentManager : public plComponentManager<class plKrautTreeComponent, plBlockStorageType::Compact>
+class PL_KRAUTPLUGIN_DLL plKrautTreeComponentManager : public plComponentManager<class plKrautTreeComponent>
 {
 public:
-  using SUPER = plComponentManager<plKrautTreeComponent, plBlockStorageType::Compact>;
+  using SUPER = plComponentManager<plKrautTreeComponent>;
 
   plKrautTreeComponentManager(plWorld* pWorld)
     : SUPER(pWorld)
