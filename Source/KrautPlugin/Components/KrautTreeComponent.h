@@ -38,6 +38,8 @@ private:
   mutable plMutex m_Mutex;
   plDeque<plComponentHandle> m_RequireUpdate;
   plHashSet<plComponentHandle> m_RequireUpdateSet;
+  plHashSet<plUInt64> m_ChangedGenerators;
+  plHashSet<plUInt64> m_ChangedTrees;
 
 protected:
   virtual void Initialize() override;
@@ -76,7 +78,7 @@ public:
   // see plKrautTreeComponent::GetLocalBounds for details
   static const int s_iLocalBoundsScale = 3;
 
-  /// \brief Currently this adds a cylinder mesh as a rough approximation for the tree collision shape.
+  /// \brief Exports the selected static tree mesh or the simple trunk proxy for navigation and collision.
   void OnMsgExtractGeometry(plMsgExtractGeometry& ref_msg) const;
   /// \brief Currently this adds a cylinder mesh as a rough approximation for the tree collision shape.
   void OnBuildStaticMesh(plMsgBuildStaticMesh& ref_msg) const;
@@ -108,8 +110,6 @@ public:
   bool m_bForceGenerateImmediate = false;
 
 private:
-  /// \brief Currently this adds a cylinder mesh as a rough approximation of the tree trunk for collision.
-  plResult CreateGeometry(plGeometry& geo, plWorldGeoExtractionUtil::ExtractionMode mode) const;
   void EnsureTreeIsGenerated();
 
   plUInt16 m_uiVariationIndex = 0xFFFF;

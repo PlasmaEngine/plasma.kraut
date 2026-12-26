@@ -1,5 +1,6 @@
 #include <KrautPlugin/KrautPluginPCH.h>
 
+#include <KrautPlugin/Components/KrautTreeSelection.h>
 #include <KrautPlugin/Resources/KrautGeneratorResource.h>
 #include <KrautPlugin/Resources/KrautTreeResource.h>
 
@@ -134,13 +135,7 @@ static bool FindAoSpheres(void* pPassThrough, plDynamicTreeObjectConst object)
 
 plKrautTreeResourceHandle plKrautGeneratorResource::GenerateTreeWithGoodSeed(const plSharedPtr<plKrautGeneratorResourceDescriptor>& descriptor, plUInt16 uiGoodSeedIndex) const
 {
-  if (uiGoodSeedIndex == 0xFFFF || descriptor->m_GoodRandomSeeds.IsEmpty())
-  {
-    return GenerateTree(descriptor, descriptor->m_uiDefaultDisplaySeed);
-  }
-
-  uiGoodSeedIndex %= descriptor->m_GoodRandomSeeds.GetCount();
-  return GenerateTree(descriptor, descriptor->m_GoodRandomSeeds[uiGoodSeedIndex]);
+  return GenerateTree(descriptor, plKrautTreeSelection::ResolveSeed(*descriptor, 0xFFFF, uiGoodSeedIndex, 0xFFFF));
 }
 
 class plKrautResourceLoader : public plResourceTypeLoader
@@ -198,13 +193,19 @@ public:
   plKrautGeneratorResourceHandle m_hGeneratorResource;
 };
 
+void plKrautGeneratorResource::GetTreeResourceID(plUInt32 uiRandomSeed, plStringBuilder& out_id) const
+{
+  out_id = GetResourceID();
+  out_id.AppendFormat(":{}@{}", GetCurrentResourceChangeCounter(), uiRandomSeed);
+}
+
 plKrautTreeResourceHandle plKrautGeneratorResource::GenerateTree(const plSharedPtr<plKrautGeneratorResourceDescriptor>& descriptor, plUInt32 uiRandomSeed) const
 {
   PL_PROFILE_SCOPE("Kraut: GenerateTree");
 
-  plStringBuilder sResourceID = GetResourceID();
+  plStringBuilder sResourceID;
+  GetTreeResourceID(uiRandomSeed, sResourceID);
   plStringBuilder sResourceDesc = GetResourceDescription();
-  sResourceID.AppendFormat(":{}@{}", GetCurrentResourceChangeCounter(), uiRandomSeed);
   sResourceDesc.AppendFormat(":{}@{}", GetCurrentResourceChangeCounter(), uiRandomSeed);
 
   plKrautTreeResourceHandle hTree = plResourceManager::GetExistingResource<plKrautTreeResource>(sResourceID);
@@ -686,14 +687,15 @@ plResourceLoadDesc plKrautGeneratorResource::UpdateContent(plStreamReader* Strea
 
 void plKrautGeneratorResource::UpdateMemoryUsage(MemoryUsage& out_NewMemoryUsage)
 {
-  out_NewMemoryUsage.m_uiMemoryGPU = sizeof(*this);
-  out_NewMemoryUsage.m_uiMemoryCPU = 0;
+  out_NewMemoryUsage.m_uiMemoryGPU = 0;
+  out_NewMemoryUsage.m_uiMemoryCPU = sizeof(*this);
 
   auto desc = m_GeneratorDesc;
 
   if (desc != nullptr)
   {
-    out_NewMemoryUsage.m_uiMemoryCPU += sizeof(plKrautGeneratorResourceDescriptor) + desc->m_Materials.GetHeapMemoryUsage();
+    out_NewMemoryUsage.m_uiMemoryCPU += sizeof(plKrautGeneratorResourceDescriptor) + desc->m_Materials.GetHeapMemoryUsage() +
+                                      desc->m_GoodRandomSeeds.GetHeapMemoryUsage() + desc->m_sSurfaceResource.GetHeapMemoryUsage();
   }
 }
 

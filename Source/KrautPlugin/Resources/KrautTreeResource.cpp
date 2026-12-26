@@ -74,9 +74,70 @@ plResourceLoadDesc plKrautTreeResource::UpdateContent(plStreamReader* Stream)
 
 void plKrautTreeResource::UpdateMemoryUsage(MemoryUsage& out_NewMemoryUsage)
 {
-  // TODO
-  out_NewMemoryUsage.m_uiMemoryCPU = sizeof(*this);
+  // Mesh allocations are accounted by the individual mesh resources.
+  out_NewMemoryUsage.m_uiMemoryCPU = sizeof(*this) + m_Materials.GetHeapMemoryUsage() + m_Details.m_sSurfaceResource.GetHeapMemoryUsage();
+  for (const auto& material : m_Materials)
+    out_NewMemoryUsage.m_uiMemoryCPU += material.m_sMaterial.GetHeapMemoryUsage();
   out_NewMemoryUsage.m_uiMemoryGPU = 0;
+}
+
+void plKrautTreeResourceDescriptor::BuildMeshDescriptor(plUInt32 uiLod, plMeshResourceDescriptor& out_mesh) const
+{
+  const auto& lodSrc = m_Lods[uiLod];
+  auto& buffer = out_mesh.MeshBufferDesc();
+
+  const plUInt32 uiNumVertices = lodSrc.m_Vertices.GetCount();
+  const plUInt32 uiNumTriangles = lodSrc.m_Triangles.GetCount();
+  const plUInt32 uiSubMeshes = lodSrc.m_SubMeshes.GetCount();
+
+  buffer.AddCommonStreams();
+  buffer.AddStream(plMeshVertexStreamType::TexCoord1);
+
+  const bool bFullPrecision = true; // Needs full precision color for now. TODO: better packing
+  buffer.AddStream(plMeshVertexStreamType::Color0, bFullPrecision);
+  buffer.AddStream(plMeshVertexStreamType::Color1, bFullPrecision);
+  buffer.AllocateStreams(uiNumVertices, plGALPrimitiveTopology::Triangles, uiNumTriangles);
+
+  for (plUInt32 v = 0; v < uiNumVertices; ++v)
+  {
+    const auto& vtx = lodSrc.m_Vertices[v];
+
+    buffer.SetPosition(v, vtx.m_vPosition);
+    buffer.SetTexCoord0(v, plVec2(vtx.m_vTexCoord.x, vtx.m_vTexCoord.y));
+    buffer.SetTexCoord1(v, plVec2(vtx.m_vTexCoord.z, vtx.m_fAmbientOcclusion));
+    buffer.SetNormal(v, vtx.m_vNormal);
+    buffer.SetTangent(v, vtx.m_vTangent.GetAsVec4(1.0f));
+
+    plColor color;
+    color.r = vtx.m_fBendAndFlutterStrength;
+    color.g = (float)vtx.m_uiBranchLevel;
+    color.b = plMath::ColorByteToFloat(vtx.m_uiFlutterPhase);
+    color.a = plMath::ColorByteToFloat(vtx.m_uiColorVariation);
+
+    buffer.SetColor0(v, color);
+    buffer.SetColor1(v, plColor(vtx.m_vBendAnchor.x, vtx.m_vBendAnchor.y, vtx.m_vBendAnchor.z, vtx.m_fAnchorBendStrength));
+  }
+
+  for (plUInt32 t = 0; t < uiNumTriangles; ++t)
+  {
+    const auto& tri = lodSrc.m_Triangles[t];
+
+    buffer.SetTriangleIndices(t, tri.m_uiVertexIndex[0], tri.m_uiVertexIndex[1], tri.m_uiVertexIndex[2]);
+  }
+
+  for (plUInt32 sm = 0; sm < uiSubMeshes; ++sm)
+  {
+    const auto& subMesh = lodSrc.m_SubMeshes[sm];
+
+    out_mesh.AddSubMesh(subMesh.m_uiNumTriangles, subMesh.m_uiFirstTriangle, subMesh.m_uiMaterialIndex);
+  }
+
+  out_mesh.ComputeBounds();
+
+  for (plUInt32 mat = 0; mat < m_Materials.GetCount(); ++mat)
+  {
+    out_mesh.SetMaterial(mat, m_Materials[mat].m_sMaterial);
+  }
 }
 
 PL_RESOURCE_IMPLEMENT_CREATEABLE(plKrautTreeResource, plKrautTreeResourceDescriptor)
@@ -104,60 +165,7 @@ PL_RESOURCE_IMPLEMENT_CREATEABLE(plKrautTreeResource, plKrautTreeResourceDescrip
     lodDst.m_fMaxLodDistance = lodSrc.m_fMaxLodDistance;
 
     plMeshResourceDescriptor md;
-    auto& buffer = md.MeshBufferDesc();
-
-    const plUInt32 uiNumVertices = lodSrc.m_Vertices.GetCount();
-    const plUInt32 uiNumTriangles = lodSrc.m_Triangles.GetCount();
-    const plUInt32 uiSubMeshes = lodSrc.m_SubMeshes.GetCount();
-
-    buffer.AddCommonStreams();
-    buffer.AddStream(plMeshVertexStreamType::TexCoord1);
-
-    const bool bFullPrecision = true; // Needs full precision color for now. TODO: better packing
-    buffer.AddStream(plMeshVertexStreamType::Color0, bFullPrecision);
-    buffer.AddStream(plMeshVertexStreamType::Color1, bFullPrecision);
-    buffer.AllocateStreams(uiNumVertices, plGALPrimitiveTopology::Triangles, uiNumTriangles);
-
-    for (plUInt32 v = 0; v < uiNumVertices; ++v)
-    {
-      const auto& vtx = lodSrc.m_Vertices[v];
-
-      buffer.SetPosition(v, vtx.m_vPosition);
-      buffer.SetTexCoord0(v, plVec2(vtx.m_vTexCoord.x, vtx.m_vTexCoord.y));
-      buffer.SetTexCoord1(v, plVec2(vtx.m_vTexCoord.z, vtx.m_fAmbientOcclusion));
-      buffer.SetNormal(v, vtx.m_vNormal);
-      buffer.SetTangent(v, vtx.m_vTangent.GetAsVec4(1.0f));
-
-      plColor color;
-      color.r = vtx.m_fBendAndFlutterStrength;
-      color.g = (float)vtx.m_uiBranchLevel;
-      color.b = plMath::ColorByteToFloat(vtx.m_uiFlutterPhase);
-      color.a = plMath::ColorByteToFloat(vtx.m_uiColorVariation);
-
-      buffer.SetColor0(v, color);
-      buffer.SetColor1(v, plColor(vtx.m_vBendAnchor.x, vtx.m_vBendAnchor.y, vtx.m_vBendAnchor.z, vtx.m_fAnchorBendStrength));
-    }
-
-    for (plUInt32 t = 0; t < uiNumTriangles; ++t)
-    {
-      const auto& tri = lodSrc.m_Triangles[t];
-
-      buffer.SetTriangleIndices(t, tri.m_uiVertexIndex[0], tri.m_uiVertexIndex[1], tri.m_uiVertexIndex[2]);
-    }
-
-    for (plUInt32 sm = 0; sm < uiSubMeshes; ++sm)
-    {
-      const auto& subMesh = lodSrc.m_SubMeshes[sm];
-
-      md.AddSubMesh(subMesh.m_uiNumTriangles, subMesh.m_uiFirstTriangle, subMesh.m_uiMaterialIndex);
-    }
-
-    md.ComputeBounds();
-
-    for (plUInt32 mat = 0; mat < descriptor.m_Materials.GetCount(); ++mat)
-    {
-      md.SetMaterial(mat, descriptor.m_Materials[mat].m_sMaterial);
-    }
+    descriptor.BuildMeshDescriptor(lodIdx, md);
 
     sResName.SetFormat("{0}_{1}_LOD{2}", GetResourceID(), GetCurrentResourceChangeCounter(), lodIdx);
 
