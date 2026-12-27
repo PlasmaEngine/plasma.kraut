@@ -60,6 +60,7 @@ public:
     return m_GeneratorDesc;
   }
 
+  void GetTreeResourceID(plUInt32 uiRandomSeed, plStringBuilder& out_id) const;
   plKrautTreeResourceHandle GenerateTree(const plSharedPtr<plKrautGeneratorResourceDescriptor>& descriptor, plUInt32 uiRandomSeed) const;
   plKrautTreeResourceHandle GenerateTreeWithGoodSeed(const plSharedPtr<plKrautGeneratorResourceDescriptor>& descriptor, plUInt16 uiGoodSeedIndex) const;
 

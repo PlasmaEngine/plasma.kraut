@@ -5,6 +5,8 @@
 #include <Foundation/Math/BoundingBoxSphere.h>
 #include <KrautPlugin/KrautDeclarations.h>
 
+class plMeshResourceDescriptor;
+
 using plMeshResourceHandle = plTypedResourceHandle<class plMeshResource>;
 using plKrautTreeResourceHandle = plTypedResourceHandle<class plKrautTreeResource>;
 using plMaterialResourceHandle = plTypedResourceHandle<class plMaterialResource>;
@@ -13,8 +15,8 @@ using plSurfaceResourceHandle = plTypedResourceHandle<class plSurfaceResource>;
 struct PL_KRAUTPLUGIN_DLL plKrautTreeResourceDetails
 {
   plBoundingBoxSphere m_Bounds;
-  plVec3 m_vLeafCenter;
-  float m_fStaticColliderRadius;
+  plVec3 m_vLeafCenter = plVec3::MakeZero();
+  float m_fStaticColliderRadius = 0.0f;
   plString m_sSurfaceResource;
 };
 
@@ -22,6 +24,7 @@ struct PL_KRAUTPLUGIN_DLL plKrautTreeResourceDescriptor
 {
   void Save(plStreamWriter& inout_stream) const;
   plResult Load(plStreamReader& inout_stream);
+  void BuildMeshDescriptor(plUInt32 uiLod, plMeshResourceDescriptor& out_mesh) const;
 
   struct VertexData
   {

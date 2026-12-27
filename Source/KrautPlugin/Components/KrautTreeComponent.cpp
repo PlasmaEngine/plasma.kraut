@@ -8,6 +8,7 @@
 #include <Core/WorldSerializer/WorldWriter.h>
 #include <Foundation/Serialization/AbstractObjectGraph.h>
 #include <KrautPlugin/Components/KrautTreeComponent.h>
+#include <KrautPlugin/Components/KrautTreeSelection.h>
 #include <KrautPlugin/Resources/KrautGeneratorResource.h>
 #include <KrautPlugin/Resources/KrautTreeResource.h>
 #include <RendererCore/Debug/DebugRenderer.h>
@@ -102,7 +103,8 @@ plResult plKrautTreeComponent::GetLocalBounds(plBoundingBoxSphere& bounds, bool&
   if (m_hKrautTree.IsValid())
   {
     plResourceLock<plKrautTreeResource> pTree(m_hKrautTree, plResourceAcquireMode::AllowLoadingFallback);
-    // TODO: handle fallback case properly
+    if (pTree.GetPointer() == nullptr || pTree->GetTreeLODs().IsEmpty() || !pTree->GetDetails().m_Bounds.IsValid())
+      return PL_FAILURE;
 
     bounds = pTree->GetDetails().m_Bounds;
 
@@ -169,6 +171,13 @@ void plKrautTreeComponent::SetKrautGeneratorResource(const plKrautGeneratorResou
     return;
 
   m_hKrautGenerator = hTree;
+  if (!hTree.IsValid())
+  {
+    m_hKrautTree.Invalidate();
+    if (IsActiveAndInitialized())
+      TriggerLocalBoundsUpdate();
+    return;
+  }
 
   if (IsActiveAndInitialized())
   {
@@ -197,19 +206,26 @@ void plKrautTreeComponent::OnMsgExtractRenderData(plMsgExtractRenderData& msg) c
 
   plResourceLock<plKrautTreeResource> pTree(m_hKrautTree, m_bForceGenerateImmediate ? plResourceAcquireMode::BlockTillLoaded_NeverFail : plResourceAcquireMode::AllowLoadingFallback);
 
-  if (m_bForceGenerateImmediate)
-  {
-    if (pTree.GetAcquireResult() != plResourceAcquireResult::Final)
-      return;
-  }
+  if (pTree.GetPointer() == nullptr || (m_bForceGenerateImmediate && pTree.GetAcquireResult() != plResourceAcquireResult::Final))
+    return;
 
   const plGameObject* pOwner = GetOwner();
   const plTransform tOwner = pOwner->GetGlobalTransform();
-  const float fGlobalUniformScale = pOwner->GetGlobalScalingSimd().HorizontalSum<3>() * plSimdFloat(1.0f / 3.0f);
 
   const plVec3 vLodCamPos = msg.m_pView->GetLodCamera()->GetPosition();
   const bool bIsShadowView = msg.m_pView->GetCameraUsageHint() == plCameraUsageHint::Shadow;
   const float fDistanceSQR = (tOwner.m_vPosition - vLodCamPos).GetLengthSquared();
+
+  const auto lods = pTree->GetTreeLODs();
+  const auto& scale = tOwner.m_vScale;
+  const int iLod = plKrautTreeSelection::Select(lods, m_iLodOverride, fDistanceSQR, scale.x, scale.y, scale.z);
+  if (iLod < 0 || (bIsShadowView && lods[iLod].m_LodType != plKrautLodType::Mesh))
+    return;
+
+  const auto& lodData = lods[iLod];
+  plResourceLock<plMeshResource> pMesh(lodData.m_hMesh, plResourceAcquireMode::AllowLoadingFallback);
+  if (pMesh.GetPointer() == nullptr || pMesh->GetSubMeshes().IsEmpty())
+    return;
 
   // ignore scale, the shader expects the wind strength in the global 0-20 m/sec range
   const plVec3 vLocalWind = pOwner->GetGlobalRotation().GetInverse() * m_vWindSpringPos;
@@ -220,48 +236,7 @@ void plKrautTreeComponent::OnMsgExtractRenderData(plMsgExtractRenderData& msg) c
   const plVec4 customData = pTree->GetDetails().m_vLeafCenter.GetAsVec4(0.0f);
   auto hInstanceDataBuffer = msg.m_pRenderDataManager->GetOrCreateInstanceDataAndFill(*this, bDynamic, tOwner, m_InstanceDataOffset, GetUniqueIdForRendering(), color, customData);
 
-  const plUInt8 uiMaxLods = static_cast<plUInt8>(pTree->GetTreeLODs().GetCount());
-
-  // Determine which single LOD to render
-  plUInt8 uiActiveLod = 0;
-
-  if (m_iLodOverride >= 0 && m_iLodOverride < uiMaxLods)
   {
-    // Force specific LOD
-    uiActiveLod = m_iLodOverride;
-  }
-  else
-  {
-    // Select LOD based on distance
-    for (plUInt8 uiCurLod = 0; uiCurLod < uiMaxLods; ++uiCurLod)
-    {
-      const auto& lodData = pTree->GetTreeLODs()[uiCurLod];
-
-      if (!lodData.m_hMesh.IsValid())
-        continue;
-
-      const float fMinDistSQR = plMath::Square(fGlobalUniformScale * lodData.m_fMinLodDistance);
-      const float fMaxDistSQR = plMath::Square(fGlobalUniformScale * lodData.m_fMaxLodDistance);
-
-      if (fDistanceSQR >= fMinDistSQR && fDistanceSQR < fMaxDistSQR)
-      {
-        uiActiveLod = uiCurLod;
-        break;
-      }
-    }
-  }
-
-  // Render only the selected LOD
-  {
-    const auto& lodData = pTree->GetTreeLODs()[uiActiveLod];
-
-    if (!lodData.m_hMesh.IsValid())
-      return;
-
-    if (bIsShadowView && lodData.m_LodType != plKrautLodType::Mesh)
-      return;
-
-    plResourceLock<plMeshResource> pMesh(lodData.m_hMesh, plResourceAcquireMode::AllowLoadingFallback);
     plArrayPtr<const plMeshResourceDescriptor::SubMesh> subMeshes = pMesh->GetSubMeshes();
 
     plArrayPtr<const plKrautTreeResourceDescriptor::MaterialData> materials = pTree->GetMaterials();
@@ -287,6 +262,8 @@ void plKrautTreeComponent::OnMsgExtractRenderData(plMsgExtractRenderData& msg) c
         }
       }
 
+      if (uiMaterialIndex >= pMesh->GetMaterials().GetCount())
+        continue;
       plMaterialResourceHandle hMaterial = pMesh->GetMaterials()[uiMaterialIndex];
 
       plMeshRenderData* pRenderData = msg.m_pRenderDataManager->CreateRenderDataForThisFrame<plMeshRenderData>(pOwner);
@@ -298,49 +275,26 @@ void plKrautTreeComponent::OnMsgExtractRenderData(plMsgExtractRenderData& msg) c
   }
 }
 
-plResult plKrautTreeComponent::CreateGeometry(plGeometry& geo, plWorldGeoExtractionUtil::ExtractionMode mode) const
+static bool CanExtractStaticTree(const plGameObject& owner)
 {
-  if (GetOwner()->IsDynamic())
+  if (owner.IsDynamic())
+    return false;
+  const plVec3 scale = owner.GetGlobalTransform().m_vScale;
+  return scale.x != 0.0f && scale.y != 0.0f && scale.z != 0.0f;
+}
+
+static plResult CreateTrunkProxy(const plKrautTreeResourceDetails& details, plGeometry& geo)
+{
+  if (!details.m_Bounds.IsValid() || details.m_fStaticColliderRadius <= 0.0f)
     return PL_FAILURE;
 
-  // EnsureTreeIsGenerated(); // not const
-
-  if (!m_hKrautTree.IsValid())
+  const float fHeight = (details.m_Bounds.m_vCenter.z + details.m_Bounds.m_vBoxHalfExtends.z) * 0.9f;
+  if (fHeight <= 0.0f)
     return PL_FAILURE;
 
-  plResourceLock<plKrautTreeResource> pTree(m_hKrautTree, plResourceAcquireMode::BlockTillLoaded_NeverFail);
-
-  if (pTree.GetAcquireResult() != plResourceAcquireResult::Final)
-    return PL_FAILURE;
-
-  const auto& details = pTree->GetDetails();
-
-  if (mode == plWorldGeoExtractionUtil::ExtractionMode::RenderMesh)
-  {
-    // TODO: support to load the actual tree mesh and return it
-  }
-  // else
-  {
-    const float fHeightScale = GetOwner()->GetGlobalScalingSimd().z();
-    const float fMaxScale = GetOwner()->GetGlobalScalingSimd().HorizontalMax<3>();
-
-    if (details.m_fStaticColliderRadius * fMaxScale <= 0.0f)
-      return PL_FAILURE;
-
-    const float fTreeHeight = (details.m_Bounds.m_vCenter.z + details.m_Bounds.m_vBoxHalfExtends.z) * 0.9f;
-
-    if (fHeightScale * fTreeHeight <= 0.0f)
-      return PL_FAILURE;
-
-    // using a cone or even a cylinder with a thinner top results in the character controller getting stuck while sliding along the geometry
-    // TODO: instead of triangle geometry it would maybe be better to use actual physics capsules
-
-    // due to 'transform' this will already include the tree scale
-    geo.AddCylinderOnePiece(details.m_fStaticColliderRadius, details.m_fStaticColliderRadius, fTreeHeight, 0.0f, 8);
-
-    geo.TriangulatePolygons();
-  }
-
+  // Use a straight trunk so character controllers can slide along the collision mesh.
+  geo.AddCylinderOnePiece(details.m_fStaticColliderRadius, details.m_fStaticColliderRadius, fHeight, 0.0f, 8);
+  geo.TriangulatePolygons();
   return PL_SUCCESS;
 }
 
@@ -358,23 +312,8 @@ void plKrautTreeComponent::EnsureTreeIsGenerated()
   if (genDesc == nullptr)
     return;
 
-  plKrautTreeResourceHandle hNewTree;
-
-  if (m_uiCustomRandomSeed != 0xFFFF)
-  {
-    hNewTree = pResource->GenerateTree(genDesc, m_uiCustomRandomSeed);
-  }
-  else
-  {
-    if (m_uiVariationIndex == 0xFFFF)
-    {
-      hNewTree = pResource->GenerateTreeWithGoodSeed(genDesc, GetOwner()->GetStableRandomSeed() & 0xFFFF);
-    }
-    else
-    {
-      hNewTree = pResource->GenerateTreeWithGoodSeed(genDesc, m_uiVariationIndex);
-    }
-  }
+  const plUInt32 uiSeed = plKrautTreeSelection::ResolveSeed(*genDesc, m_uiCustomRandomSeed, m_uiVariationIndex, GetOwner()->GetStableRandomSeed());
+  const auto hNewTree = pResource->GenerateTree(genDesc, uiSeed);
 
   if (m_hKrautTree != hNewTree)
   {
@@ -466,25 +405,63 @@ void plKrautTreeComponent::ComputeWind()
 
 void plKrautTreeComponent::OnMsgExtractGeometry(plMsgExtractGeometry& ref_msg) const
 {
+  if (!CanExtractStaticTree(*GetOwner()) || !m_hKrautTree.IsValid() || !m_hKrautGenerator.IsValid())
+    return;
+
+  plResourceLock<plKrautTreeResource> pTree(m_hKrautTree, plResourceAcquireMode::BlockTillLoaded_NeverFail);
+  if (pTree.GetAcquireResult() != plResourceAcquireResult::Final)
+    return;
+
+  // A queued generator or seed change must not return a previous cached variant.
+  plResourceLock<plKrautGeneratorResource> generator(m_hKrautGenerator, plResourceAcquireMode::BlockTillLoaded_NeverFail);
+  if (generator.GetAcquireResult() != plResourceAcquireResult::Final)
+    return;
+  const auto source = generator->GetDescriptor();
+  if (source == nullptr)
+    return;
+  const plUInt32 uiSeed = plKrautTreeSelection::ResolveSeed(*source, m_uiCustomRandomSeed, m_uiVariationIndex, GetOwner()->GetStableRandomSeed());
+  plStringBuilder sExpected;
+  generator->GetTreeResourceID(uiSeed, sExpected);
+  if (!sExpected.IsEqual(m_hKrautTree.GetResourceID()))
+    return;
+
+  const bool bRender = ref_msg.m_Mode == plWorldGeoExtractionUtil::ExtractionMode::RenderMesh;
+  int iLod = -1;
+  if (bRender)
+  {
+    // Export the nearest automatic LOD or the exact mesh requested in the asset preview.
+    iLod = plKrautTreeSelection::Select(pTree->GetTreeLODs(), m_iLodOverride, 0.0f, 1.0f, 1.0f, 1.0f);
+    if (iLod < 0)
+      return;
+  }
+
   plStringBuilder sResourceName;
-  sResourceName.SetFormat("KrautTreeCpu:{}", m_hKrautGenerator.GetResourceID());
+  sResourceName.SetFormat("KrautTreeCpu:{}:{}:{}:{}", m_hKrautTree.GetResourceID(), pTree->GetCurrentResourceChangeCounter(),
+    static_cast<plUInt32>(ref_msg.m_Mode), iLod);
 
   plCpuMeshResourceHandle hMesh = plResourceManager::GetExistingResource<plCpuMeshResource>(sResourceName);
   if (!hMesh.IsValid())
   {
-    plGeometry geo;
-    if (CreateGeometry(geo, ref_msg.m_Mode).Failed())
-      return;
-
     plMeshResourceDescriptor desc;
-
-    desc.MeshBufferDesc().AddCommonStreams();
-    desc.MeshBufferDesc().AllocateStreamsFromGeometry(geo, plGALPrimitiveTopology::Triangles);
-
-    desc.AddSubMesh(desc.MeshBufferDesc().GetPrimitiveCount(), 0, 0);
-
-    desc.ComputeBounds();
-
+    if (bRender)
+    {
+      // The GPU resource does not retain CPU vertices. Recreate them only on an explicit export cache miss.
+      plKrautTreeResourceDescriptor generated;
+      generator->GenerateTreeDescriptor(source, generated, uiSeed);
+      if (static_cast<plUInt32>(iLod) >= generated.m_Lods.GetCount() || generated.m_Lods[iLod].m_Triangles.IsEmpty())
+        return;
+      generated.BuildMeshDescriptor(iLod, desc);
+    }
+    else
+    {
+      plGeometry geo;
+      if (CreateTrunkProxy(pTree->GetDetails(), geo).Failed())
+        return;
+      desc.MeshBufferDesc().AddCommonStreams();
+      desc.MeshBufferDesc().AllocateStreamsFromGeometry(geo, plGALPrimitiveTopology::Triangles);
+      desc.AddSubMesh(desc.MeshBufferDesc().GetPrimitiveCount(), 0, 0);
+      desc.ComputeBounds();
+    }
     hMesh = plResourceManager::GetOrCreateResource<plCpuMeshResource>(sResourceName, std::move(desc), sResourceName);
   }
 
@@ -493,21 +470,22 @@ void plKrautTreeComponent::OnMsgExtractGeometry(plMsgExtractGeometry& ref_msg) c
 
 void plKrautTreeComponent::OnBuildStaticMesh(plMsgBuildStaticMesh& ref_msg) const
 {
+  if (!CanExtractStaticTree(*GetOwner()) || !m_hKrautTree.IsValid())
+    return;
+
+  plResourceLock<plKrautTreeResource> pTree(m_hKrautTree, plResourceAcquireMode::BlockTillLoaded_NeverFail);
+  if (pTree.GetAcquireResult() != plResourceAcquireResult::Final)
+    return;
+
   plGeometry geo;
-  if (CreateGeometry(geo, plWorldGeoExtractionUtil::ExtractionMode::CollisionMesh).Failed())
+  const auto& details = pTree->GetDetails();
+  if (CreateTrunkProxy(details, geo).Failed())
     return;
 
   auto& desc = *ref_msg.m_pStaticMeshDescription;
-  auto& subMesh = ref_msg.m_pStaticMeshDescription->m_SubMeshes.ExpandAndGetRef();
+  auto& subMesh = desc.m_SubMeshes.ExpandAndGetRef();
 
   {
-    plResourceLock<plKrautTreeResource> pTree(m_hKrautTree, plResourceAcquireMode::BlockTillLoaded_NeverFail);
-
-    if (pTree.GetAcquireResult() != plResourceAcquireResult::Final)
-      return;
-
-    const auto& details = pTree->GetDetails();
-
     if (!details.m_sSurfaceResource.IsEmpty())
     {
       const plUInt32 uiSurfIdx = desc.m_Surfaces.IndexOf(details.m_sSurfaceResource);
@@ -535,12 +513,13 @@ void plKrautTreeComponent::OnBuildStaticMesh(plMsgBuildStaticMesh& ref_msg) cons
     desc.m_Vertices.ExpandAndGetRef() = transform.TransformPosition(vtx.m_vPosition);
   }
 
+  const bool bMirror = transform.HasMirrorScaling();
   for (const auto& tri : geo.GetPolygons())
   {
     auto& t = desc.m_Triangles.ExpandAndGetRef();
     t.m_uiVertexIndices[0] = uiFirstVertex + tri.m_Vertices[0];
-    t.m_uiVertexIndices[1] = uiFirstVertex + tri.m_Vertices[1];
-    t.m_uiVertexIndices[2] = uiFirstVertex + tri.m_Vertices[2];
+    t.m_uiVertexIndices[1] = uiFirstVertex + tri.m_Vertices[bMirror ? 2 : 1];
+    t.m_uiVertexIndices[2] = uiFirstVertex + tri.m_Vertices[bMirror ? 1 : 2];
   }
 }
 
@@ -571,8 +550,6 @@ void plKrautTreeComponentManager::Initialize()
 
 void plKrautTreeComponentManager::Deinitialize()
 {
-  PL_LOCK(m_Mutex);
-
   plResourceManager::GetResourceEvents().RemoveEventHandler(plMakeDelegate(&plKrautTreeComponentManager::ResourceEventHandler, this));
 
   SUPER::Deinitialize();
@@ -581,6 +558,29 @@ void plKrautTreeComponentManager::Deinitialize()
 void plKrautTreeComponentManager::Update(const plWorldModule::UpdateContext& context)
 {
   plDeque<plComponentHandle> requireUpdate;
+  plHashSet<plUInt64> changedGenerators, changedTrees;
+  {
+    PL_LOCK(m_Mutex);
+    changedGenerators.Swap(m_ChangedGenerators);
+    changedTrees.Swap(m_ChangedTrees);
+  }
+
+  // Resource events may arrive on a loader thread. Resolve handles only here, under the world's update marker.
+  if (!changedGenerators.IsEmpty() || !changedTrees.IsEmpty())
+  {
+    for (auto it = m_Components.GetIterator(); it.IsValid(); ++it)
+    {
+      auto* pComponent = static_cast<plKrautTreeComponent*>(it.Value());
+      if (!pComponent->IsActiveAndInitialized())
+        continue;
+
+      if (pComponent->m_hKrautGenerator.IsValid() && changedGenerators.Contains(pComponent->m_hKrautGenerator.GetResourceIDHash()))
+        EnqueueUpdate(pComponent->GetHandle());
+
+      if (pComponent->m_hKrautTree.IsValid() && changedTrees.Contains(pComponent->m_hKrautTree.GetResourceIDHash()))
+        pComponent->TriggerLocalBoundsUpdate();
+    }
+  }
 
   {
     PL_LOCK(m_Mutex);
@@ -612,31 +612,25 @@ void plKrautTreeComponentManager::EnqueueUpdate(plComponentHandle hComponent)
 {
   PL_LOCK(m_Mutex);
 
-  if (m_RequireUpdateSet.Insert(hComponent))
-  {
-    m_RequireUpdate.PushBack(hComponent);
-  }
+  plKrautTreeSelection::EnqueueOnce(m_RequireUpdateSet, m_RequireUpdate, hComponent);
 }
 
 void plKrautTreeComponentManager::ResourceEventHandler(const plResourceEvent& e)
 {
-  if ((e.m_Type == plResourceEvent::Type::ResourceContentUnloading || e.m_Type == plResourceEvent::Type::ResourceContentUpdated) && e.m_pResource->GetDynamicRTTI()->IsDerivedFrom<plKrautGeneratorResource>())
+  const bool bUpdated = e.m_Type == plResourceEvent::Type::ResourceContentUpdated;
+  if (!bUpdated && e.m_Type != plResourceEvent::Type::ResourceContentUnloading)
+    return;
+
+  if (e.m_pResource->GetDynamicRTTI()->IsDerivedFrom<plKrautGeneratorResource>())
   {
     PL_LOCK(m_Mutex);
-
-    plKrautGeneratorResourceHandle hResource((plKrautGeneratorResource*)(e.m_pResource));
-
-    for (auto it = m_Components.GetIterator(); it.IsValid(); ++it)
-    {
-      const plKrautTreeComponent* pComponent = static_cast<plKrautTreeComponent*>(it.Value());
-
-      if (pComponent->GetKrautGeneratorResource() == hResource)
-      {
-        EnqueueUpdate(pComponent->GetHandle());
-      }
-    }
+    m_ChangedGenerators.Insert(e.m_pResource->GetResourceIDHash());
+  }
+  else if (bUpdated && e.m_pResource->GetDynamicRTTI()->IsDerivedFrom<plKrautTreeResource>())
+  {
+    PL_LOCK(m_Mutex);
+    m_ChangedTrees.Insert(e.m_pResource->GetResourceIDHash());
   }
 }
-
 
 PL_STATICLINK_FILE(KrautPlugin, KrautPlugin_Components_KrautTreeComponent);
